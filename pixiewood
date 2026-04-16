@@ -72,6 +72,7 @@ Actions:
     -s, --sdk <DIR>                 Install location of the Android SDK
     -t, --toolchain <DIR>           Install location of the Android NDK (typically within the SDK)
     --meson <EXECUTABLE>            Specify the executable for the meson buildsystem
+    --skip-meson                    Skip building the meson dependencies and configuring meson
 
   generate                        Generate an Android application skeleton based on the manifest.
 
@@ -285,6 +286,7 @@ my %actions = (
 		my $toolchain;
 
 		my $release = 0;
+		my $skip_meson = 0;
 
 		GetOptions(
 			"android-studio-dir|a=s" => \$studio_dir,
@@ -292,6 +294,7 @@ my %actions = (
 			"toolchain|t=s" => \$toolchain,
 			"meson=s" => \$meson,
 			"release" => \$release,
+			"skip-dependencies" => \$skip_meson,
 		) or usage("Incorrect usage of command line options");
 
 		my $app_path = rel2abs(shift @ARGV, $original_dir);
@@ -322,8 +325,9 @@ my %actions = (
 		print $tccfh $tcc->to_data;
 		close $tccfh;
 
+		print "SKIPPED: " if $skip_meson && $verbose;
 		print "Patching dependencies\n" if $verbose;
-		my @dependencies = $appx->findnodes("//pw:app/pw:dependencies/pw:*");
+		my @dependencies = !$skip_meson ? $appx->findnodes("//pw:app/pw:dependencies/pw:*") : ();
 		foreach my $dependency (@dependencies) {
 			make_path "subprojects";
 
@@ -359,21 +363,24 @@ my %actions = (
 			close $wrapfh;
 		}
 
+		print "SKIPPED: " if $skip_meson && $verbose;
 		print "Configuring build directories\n" if $verbose;
-		my $configures = ParallelRunner->new;
-		my @options = map { $_->textContent } $appx->findnodes('//pw:app/pw:build/pw:configure-options/pw:option');
-		while (defined(my $arch = $arches->each)) {
-			my @cmd = ($meson, "setup",
-			           "--cross-file", "$pixiewood_dirname/toolchain.cross",
-			           "--cross-file", "$asset_dir/prepare/arch/$arch.cross",
-			           "--cross-file", "$asset_dir/prepare/android.cross",
-			           "--buildtype", $release ? "release" : "debug",
-			           $release ? "--strip" : (),
-			           @options,
-			           "$pixiewood_dirname/bin-$arch", ".");
-			$configures->launch(@cmd);
+		if(!skip_meson) {
+			my $configures = ParallelRunner->new;
+			my @options = map { $_->textContent } $appx->findnodes('//pw:app/pw:build/pw:configure-options/pw:option');
+			while (!skip_meson && defined(my $arch = $arches->each)) {
+				my @cmd = ($meson, "setup",
+						"--cross-file", "$pixiewood_dirname/toolchain.cross",
+						"--cross-file", "$asset_dir/prepare/arch/$arch.cross",
+						"--cross-file", "$asset_dir/prepare/android.cross",
+						"--buildtype", $release ? "release" : "debug",
+						$release ? "--strip" : (),
+						@options,
+						"$pixiewood_dirname/bin-$arch", ".");
+				$configures->launch(@cmd);
+			}
+			die "Configuration failed, see logs for more info" unless $configures->wait();
 		}
-		die "Configuration failed, see logs for more info" unless $configures->wait();
 
 		print "Producing GNOME Builder config" if $verbose;
 		my $bcfg = Glib::KeyFile->new;
